@@ -24,9 +24,16 @@ _default_chrome = CHROME_VERSIONS[0]
 # A genuine empty day is a normal page with a real search response.
 RESULTS_PAGE_MARKER = "Search results"
 ERROR_RESPONSE_MARKER = "flights.ErrorResponse"
-# One quick retry: in CI tests, retries 3-10s later recovered only ~15-25% of
-# blocked searches, so more attempts just slow the job toward its time limit.
+# One quick retry, with a fresh fingerprint and cookie. On the nightly runs of
+# 4-6 Dec it rescued 53% of refused searches (1,656 of 3,109 sampled), so it's
+# worth keeping; more attempts just slow the job toward its time limit.
 UNAVAILABLE_ATTEMPTS = 2
+# Pause before that retry: the same spacing as any other request. It used to be
+# 2-3s, and at 100-270 refusals per job that roughly doubled job times (median
+# 5 -> 9 min), which pushed the whole night's queue past the next morning.
+# Longer waits didn't help in earlier CI tests (retries 3-10s later rescued
+# only ~15-25%), so the rescue looks to come from the new fingerprint. Fizzy #795.
+UNAVAILABLE_RETRY_PAUSE = (0.5, 1.0)
 # Counts of refused searches this process, for the run report.
 verification_pages_seen = 0
 error_responses_seen = 0
@@ -132,7 +139,7 @@ def search_flights(
                 f"(attempt {attempt + 1}/{UNAVAILABLE_ATTEMPTS})"
             )
             if attempt + 1 < UNAVAILABLE_ATTEMPTS:
-                time.sleep(2 + random.uniform(0, 1))
+                time.sleep(random.uniform(*UNAVAILABLE_RETRY_PAUSE))
                 cookie = random.choice(CONSENT_COOKIES)
                 chrome = random.choice(CHROME_VERSIONS)
         raise GoogleUnavailableError(
