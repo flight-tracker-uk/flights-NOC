@@ -133,6 +133,7 @@ def main() -> int:
         "flights_skipped_no_time": stats.flights_skipped_no_time,
         "flights_skipped_zero_price": stats.flights_skipped_zero_price,
         "rate_limits": stats.rate_limits,
+        "deadline_hit": stats.deadline_hit,
         "scrape_time": round(stats.scrape_time, 1),
         "rate_limit_wait_time": round(stats.rate_limit_wait_time, 1),
         "unchanged": stats.unchanged,
@@ -155,6 +156,7 @@ def main() -> int:
             stats_json["duration_secs"] = round(stats_json["duration_secs"] + prev.get("duration_secs", 0), 1)
             stats_json["dates_searched"] = stats_json["dates_searched"] + prev.get("dates_searched", 0)
             stats_json["started_at"] = prev.get("started_at", stats_json["started_at"])
+            stats_json["deadline_hit"] = stats_json["deadline_hit"] or prev.get("deadline_hit", False)
             total_completed = stats_json["completed"]
             total_elapsed = stats_json["duration_secs"]
             stats_json["avg_per_search"] = round(total_elapsed / max(total_completed, 1), 2)

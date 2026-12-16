@@ -6,6 +6,7 @@ Stores previous hashes in a JSON file so subsequent runs skip unchanged data.
 """
 from __future__ import annotations
 
+import datetime as _dt
 import json
 import logging
 import os
@@ -19,6 +20,11 @@ CACHE_DIR = Path.home() / ".flightcache"
 DB_PATH = CACHE_DIR / "flights.db"
 DUMP_PATH = CACHE_DIR / "d1_import.sql"
 HASH_PATH = CACHE_DIR / "previous_hashes.json"
+# Hashes are written here and only replace HASH_PATH once the D1 import has
+# succeeded (the workflow moves the file). Saving them before the import meant a
+# failed import marked its changes as already sent, so they never reached D1.
+# Fizzy #795.
+HASH_NEXT_PATH = CACHE_DIR / "previous_hashes.next.json"
 # A leg is deleted from D1 only after this many consecutive nightly scrapes
 # found no qualifying flights. A single empty scrape isn't trustworthy: Google
 # sometimes serves CI an empty page for a date that does have flights (card #777).
@@ -69,9 +75,34 @@ def load_previous_hashes() -> dict:
 
 
 def save_current_hashes(hashes: dict):
-    """Save current content hashes for next run comparison."""
-    with open(HASH_PATH, "w") as f:
+    """Save current content hashes for the next run, pending a good import."""
+    with open(HASH_NEXT_PATH, "w") as f:
         json.dump(hashes, f)
+
+
+def carry_forward_unscraped(previous: dict, current: dict, scraped_keys: set, today: str) -> int:
+    """Keep the stored state of future legs this run didn't scrape.
+
+    A run can stop early (deadline) and months 4-6 are only scraped every other
+    night, so a leg missing from this run says nothing about it. Dropping its
+    hash made the next scrape re-send it in full, and dropping its EMPTY:
+    counter meant ghost flights in those months never reached the delete
+    threshold. Past dates are dropped. Fizzy #795.
+    """
+    carried = 0
+    for k, v in previous.items():
+        if k in ("__airports__", "__routes__"):
+            # Recomputed later when anything is exported; kept on a no-change night.
+            current.setdefault(k, v)
+            continue
+        base = k[len("EMPTY:"):] if k.startswith("EMPTY:") else k
+        parts = base.split("|")
+        if len(parts) != 4 or base in scraped_keys or parts[2] < today:
+            continue
+        if k not in current:
+            current[k] = v
+            carried += 1
+    return carried
 
 
 def export(db_path: Path = DB_PATH, dump_path: Path = DUMP_PATH) -> Path:
@@ -141,6 +172,10 @@ def export(db_path: Path = DB_PATH, dump_path: Path = DUMP_PATH) -> Path:
                 logger.info(f"  CHANGED {key}: no current hash (no flights found)")
             else:
                 logger.info(f"  CHANGED {key}: hash {prev_hash[:8]}→{content_hash[:8]}")
+
+    scraped_keys = {f"{s['origin']}|{s['destination']}|{s['flight_date']}|{s['direction']}" for s in all_searches}
+    carried = carry_forward_unscraped(previous_hashes, current_hashes, scraped_keys, _dt.date.today().isoformat())
+    logger.info(f"Carried forward {carried} hash entries for future legs not scraped this run")
 
     logger.info(f"Previous hashes loaded: {len(previous_hashes)}")
     # Show sample of previous keys vs current keys to debug mismatches

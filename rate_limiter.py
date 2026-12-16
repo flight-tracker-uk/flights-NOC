@@ -8,7 +8,7 @@ from threading import Lock
 
 from config import (
     BACKOFF_INITIAL, BACKOFF_MULTIPLIER, BACKOFF_MAX,
-    MAX_CONSECUTIVE_ERRORS,
+    MAX_CONSECUTIVE_ERRORS, OTHER_ERROR_BACKOFF, seconds_left,
 )
 
 logger = logging.getLogger(__name__)
@@ -109,10 +109,14 @@ class RateLimiter:
             backoff = self._current_backoff
             self._current_backoff = min(self._current_backoff * BACKOFF_MULTIPLIER, BACKOFF_MAX)
         else:
-            backoff = min(self._current_backoff, 60)
+            backoff = random.uniform(*OTHER_ERROR_BACKOFF)
 
         jitter = random.uniform(0, backoff * 0.3)
         total_wait = backoff + jitter
+        # Never sleep past the job's deadline: the refresh loop stops there.
+        left = seconds_left()
+        if left is not None:
+            total_wait = max(0.0, min(total_wait, left))
         logger.warning(f"Error backoff: {total_wait:.0f}s (attempt {self._consecutive_errors}/{MAX_CONSECUTIVE_ERRORS})")
         time.sleep(total_wait)
 

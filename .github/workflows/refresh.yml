@@ -15,6 +15,11 @@ on:
         description: 'Single month to scrape (YYYY-MM). Overrides months_ahead.'
         required: false
         type: string
+      all_months:
+        description: 'Scrape months 4-6 tonight even if it is an off night'
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   scrape:
@@ -49,28 +54,8 @@ jobs:
           - XRY
 
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-          cache: 'pip'
-
-      - name: Install dependencies
-        run: pip install -r requirements.txt
-
-      - name: Install wrangler
-        run: npm install -g wrangler
-
-      - name: Restore hash cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.flightcache/previous_hashes.json
-          key: hashes-v2-${{ matrix.destination }}
-          restore-keys: hashes-v2-${{ matrix.destination }}
-
+      # First, so a test run for one destination doesn't set up the other
+      # ~100 jobs just to skip them.
       - name: Check if destination is in filter
         if: github.event.inputs.destinations != ''
         id: filter
@@ -83,6 +68,34 @@ jobs:
             echo "skip=true" >> $GITHUB_OUTPUT
           fi
 
+      - name: Checkout code
+        if: steps.filter.outputs.skip != 'true'
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        if: steps.filter.outputs.skip != 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        if: steps.filter.outputs.skip != 'true'
+        # Retried: a dropped connection to PyPI failed a whole job on 14 Dec.
+        run: pip install --retries 5 -r requirements.txt || (sleep 20 && pip install --retries 5 -r requirements.txt)
+
+      - name: Install wrangler
+        if: steps.filter.outputs.skip != 'true'
+        run: npm install -g wrangler || (sleep 20 && npm install -g wrangler)
+
+      - name: Restore hash cache
+        if: steps.filter.outputs.skip != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.flightcache/previous_hashes.json
+          key: hashes-v2-${{ matrix.destination }}
+          restore-keys: hashes-v2-${{ matrix.destination }}
+
       - name: Generate month list
         if: steps.filter.outputs.skip != 'true'
         id: months
@@ -92,9 +105,19 @@ jobs:
             MONTH_LIST="$SPECIFIC"
           else
             MONTHS_AHEAD="${{ github.event.inputs.months_ahead }}"
+            # The next 3 months every night; months 4-6 every other night, which
+            # cuts the nightly load on the shared 20-job runner pool by about a
+            # quarter. Far-off fares move slowly and D1 keeps the last data.
+            # Nights run 12:00-12:00 UTC so a night's runs agree. Fizzy #795.
+            FAR_TONIGHT=false
+            if [ -n "$MONTHS_AHEAD" ] || [ "${{ github.event.inputs.all_months }}" = "true" ] \
+               || [ $(( ($(date -u +%s) - 43200) / 86400 % 2 )) -eq 0 ]; then
+              FAR_TONIGHT=true
+            fi
             MONTHS_AHEAD="${MONTHS_AHEAD:-6}"
             MONTH_LIST=""
             for i in $(seq 0 $((MONTHS_AHEAD - 1))); do
+              if [ "$i" -ge 3 ] && [ "$FAR_TONIGHT" != "true" ]; then continue; fi
               M=$(date -d "+${i} month" +%Y-%m 2>/dev/null || date -v+${i}m +%Y-%m)
               MONTH_LIST="${MONTH_LIST}${M},"
             done
@@ -110,11 +133,22 @@ jobs:
       - name: Scrape ${{ matrix.destination }}
         if: steps.filter.outputs.skip != 'true'
         id: scrape
+        # Backstop only: the deadline below stops the scrape well before this,
+        # leaving the export and D1 import time to run. Fizzy #795.
+        timeout-minutes: 50
         run: |
           SCRAPE_START=$(date +%s)
           SCRAPE_OK=true
+          # Stop starting new searches 44 minutes in, so a job slowed by Google
+          # rate limits exports what it has instead of hitting the 60-minute
+          # job limit. Unscraped legs keep their last data in D1.
+          export SCRAPE_DEADLINE=$((SCRAPE_START + 44 * 60))
           IFS=',' read -ra MONTHS <<< "${{ steps.months.outputs.months }}"
           for MONTH in "${MONTHS[@]}"; do
+            if [ "$(date +%s)" -ge "$SCRAPE_DEADLINE" ]; then
+              echo "::warning::Deadline reached, skipping ${MONTH} onwards for ${{ matrix.destination }}"
+              break
+            fi
             echo "=== ${{ matrix.destination }} ${MONTH} ==="
             python refresher.py --month "${MONTH}" --destinations "${{ matrix.destination }}" || SCRAPE_OK=false
           done
@@ -196,6 +230,10 @@ jobs:
                 --yes 2>&1; then
                 echo "D1 import complete for ${{ matrix.destination }}"
                 IMPORT_OK=true
+                # Only now do this run's hashes count as sent (Fizzy #795).
+                if [ -f "$HOME/.flightcache/previous_hashes.next.json" ]; then
+                  mv "$HOME/.flightcache/previous_hashes.next.json" "$HOME/.flightcache/previous_hashes.json"
+                fi
                 break
               else
                 IMPORT_ERROR="Attempt ${TRY} failed"
@@ -249,7 +287,7 @@ jobs:
           " || true
 
       - name: Save hash cache
-        if: always()
+        if: always() && steps.filter.outputs.skip != 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.flightcache/previous_hashes.json

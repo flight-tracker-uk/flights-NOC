@@ -15,11 +15,35 @@ LOCK_PATH = CACHE_DIR / "refresh.lock"
 MIN_DELAY = 0.5
 MAX_DELAY = 1.0
 
-# Backoff on errors
+# Backoff on errors. HTTP 429s come in storms tied to the runner's IP, and
+# waiting longer doesn't end them: the old 60 -> 120 -> 240 -> 480 -> 600s
+# ladder slept 40-60 min of the 60-min job limit in every timed-out job
+# (37 of 38 bad jobs, nights of 13-15 Dec). So wait a minute, at most 90s,
+# and let the deadline below end the scrape cleanly. Fizzy #795.
 BACKOFF_INITIAL = 60
-BACKOFF_MULTIPLIER = 2
-BACKOFF_MAX = 600
+BACKOFF_MULTIPLIER = 1.5
+BACKOFF_MAX = 90
+# Other failures (mostly a request timing out) aren't Google pushing back,
+# so a short pause is enough before the retry.
+OTHER_ERROR_BACKOFF = (5, 10)
 MAX_CONSECUTIVE_ERRORS = 5
+
+# Seconds before a Google request is abandoned (primp's default is 30).
+REQUEST_TIMEOUT = 20
+
+# Unix time by which the scrape must stop starting new searches, so the job
+# still has time to export and import what it scraped. The workflow sets it;
+# unset means no deadline (local runs).
+_deadline_env = os.environ.get("SCRAPE_DEADLINE", "").strip()
+SCRAPE_DEADLINE = float(_deadline_env) if _deadline_env.isdigit() else None
+
+
+def seconds_left():
+    """Seconds until SCRAPE_DEADLINE, or None when there's no deadline."""
+    if SCRAPE_DEADLINE is None:
+        return None
+    import time
+    return SCRAPE_DEADLINE - time.time()
 
 CHROME_VERSIONS = ["chrome_100", "chrome_104", "chrome_116", "chrome_120"]
 

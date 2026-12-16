@@ -6,7 +6,7 @@ import random
 import time
 from typing import Optional
 
-from config import CONSENT_COOKIES, CHROME_VERSIONS
+from config import CONSENT_COOKIES, CHROME_VERSIONS, REQUEST_TIMEOUT
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +66,7 @@ def _get_patched_fetch(cookie_str: str, chrome_version: str, last: dict = None):
         params["hl"] = "en-GB"
         params["gl"] = "uk"
 
-        client = Client(impersonate=chrome_version, verify=False)
+        client = Client(impersonate=chrome_version, verify=False, timeout=REQUEST_TIMEOUT)
         res = client.get(
             "https://www.google.com/travel/flights",
             params=params,

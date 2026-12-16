@@ -13,7 +13,7 @@ from typing import Callable, Optional
 from cache_db import FlightCache, _parse_time_to_minutes
 from google_flights import search_flights, GoogleUnavailableError
 from rate_limiter import RateLimiter, AbortError
-from config import CHROME_VERSIONS, CONSENT_COOKIES
+from config import CHROME_VERSIONS, CONSENT_COOKIES, seconds_left
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +79,7 @@ class RefreshStats:
         self.unchanged = 0
         self.no_results = 0
         self.rate_limits = 0
+        self.deadline_hit = False
         self.scrape_time = 0.0
         self.rate_limit_wait_time = 0.0
         self.rate_limiter_report = ""
@@ -98,6 +99,7 @@ class RefreshStats:
             f"  - No results:      {self.no_results}",
             f"Failed:              {self.failed}",
             f"  - Rate limits:     {self.rate_limits}",
+            f"Stopped at deadline: {'yes, ' + str(self.total - self.completed - self.failed) + ' searches not started' if self.deadline_hit else 'no'}",
             f"Skipped (fresh):     {self.skipped}",
             f"Flights found:       {self.flights_found}",
             f"Flights skipped:     {self.flights_skipped_no_time} (no time data)",
@@ -167,6 +169,14 @@ def run_refresh(
                       f"done={stats.completed} fail={stats.failed} flights={stats.flights_found} | "
                       f"{elapsed/60:.1f}min elapsed", flush=True)
                 last_log[0] = now
+
+        # Stop before the job's time limit so what we have still gets exported
+        # and imported. Unstarted legs keep D1's last data. Fizzy #795.
+        left = seconds_left()
+        if left is not None and left <= 0:
+            stats.deadline_hit = True
+            logger.warning(f"Deadline reached: stopping with {stats.total - i} of {stats.total} searches not started")
+            break
 
         # Rate limit wait
         try:
@@ -300,7 +310,12 @@ def run_refresh(
             rate_limiter.record_error(is_rate_limit=is_rate_limit)
             cookie_idx += 1
 
-            # Retry once after backoff
+            # Retry once after backoff, unless the backoff ran into the deadline.
+            left = seconds_left()
+            if left is not None and left <= 0:
+                cache.record_search(o, d, flight_date, direction, status="error", error_msg=str(e))
+                stats.failed += 1
+                continue
             logger.info(f"Retrying {o}->{d} {flight_date} {direction}...")
             try:
                 rate_limiter.wait()
